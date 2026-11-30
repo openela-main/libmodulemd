@@ -1,0 +1,292 @@
+From ad62550781ab3a917198e6ab8918ed7b35c756be Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Petr=20P=C3=ADsa=C5=99?= <ppisar@redhat.com>
+Date: Tue, 10 Nov 2026 18:16:31 +0100
+Subject: [PATCH] Introduce a recursion limit for YAML documents
+
+Upstream commit: 870086f8700f3b268720ef3129bebcd67dd6d5f4
+
+A modulemd document with "xmd" element having 2^16 nested
+single-character mapping elements, occupying 327860 bytes, causes
+modulemd-validator-v1 to exhaust all heap memory (tens of gigabytes) when
+duplicating subdocuments in _parse_yaml().
+
+This patch adds a "recursion_limit" build-time option defining a maximal
+depth of acceptable YAML documents. Default is 64.
+
+The only recursive structure in the modulemd documents is "xmd" which
+has unspecified content. Thus this patch adds tests exhibiting
+_read_yaml_and_type() via _parse_yaml() via parse_yaml_string() on an
+acceptable document and on an oversized document. parse_yaml_string()
+is one of the public parsing functions, first non-static function down
+to _read_yaml_and_type().
+
+This flaw was confirmed in current 2.15.3 version and back to 1.4.0
+version. Earlier versions might be affected as well.
+
+Acknowledgement: Aisle Research
+Resolves: CVE-2026-92822
+---
+ meson_options.txt                     |   2 +
+ modulemd/meson.build                  |  17 ++++
+ modulemd/modulemd-yaml-parser.c       |  38 ++++++++-
+ modulemd/tests/test-modulemd-limits.c | 114 ++++++++++++++++++++++++++
+ 4 files changed, 168 insertions(+), 3 deletions(-)
+ create mode 100644 modulemd/tests/test-modulemd-limits.c
+
+diff --git a/meson_options.txt b/meson_options.txt
+index f879049..3b55dc7 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -14,4 +14,6 @@ option('test_dirty_git', type : 'boolean', value : false)
+ option('test_installed_lib', type : 'boolean', value : false)
+ option('skip_introspection', type : 'boolean', value : false)
+ option('python_name', type : 'string')
++option('recursion_limit', type : 'integer', min : 16, value : 64,
++       description : 'Maximal depth of accepted recusive structures, like mappings in YAML documents.')
+ option('with_docs', type : 'boolean', value : true)
+diff --git a/modulemd/meson.build b/modulemd/meson.build
+index 04c4e72..05ee98d 100644
+--- a/modulemd/meson.build
++++ b/modulemd/meson.build
+@@ -13,6 +13,7 @@ test_installed_lib = get_option('test_installed_lib')
+ skip_introspection = get_option('skip_introspection')
+ developer_build = get_option('developer_build')
+ test_dirty_git = get_option('test_dirty_git')
++recursion_limit = get_option('recursion_limit')
+ 
+ clang_format = find_program('clang-format', required: developer_build)
+ if not clang_format.found()
+@@ -120,6 +121,7 @@ test_srcs = files(
+     'tests/test-modulemd-defaults.c',
+     'tests/test-modulemd-dependencies.c',
+     'tests/test-modulemd-intent.c',
++    'tests/test-modulemd-limits.c',
+     'tests/test-modulemd-module.c',
+     'tests/test-modulemd-modulestream.c',
+     'tests/test-modulemd-regressions.c',
+@@ -267,6 +269,20 @@ test('test_release_modulemd_intent', test_modulemd_intent,
+      env : test_release_env)
+ valgrind_tests += 'test_modulemd_intent'
+ 
++test_modulemd_limits = executable(
++    'test_modulemd_limits',
++    'tests/test-modulemd-limits.c',
++    dependencies : [
++        modulemd_dep,
++    ],
++    install : false,
++)
++test('test_modulemd_limits', test_modulemd_limits,
++     env : test_env)
++test('test_release_modulemd_limits', test_modulemd_limits,
++     env : test_release_env)
++valgrind_tests += 'test_modulemd_limits'
++
+ test_modulemd_module = executable(
+     'test_modulemd_module',
+     'tests/test-modulemd-module.c',
+@@ -501,6 +517,7 @@ endif
+ 
+ cdata = configuration_data()
+ cdata.set_quoted('LIBMODULEMD_VERSION', libmodulemd_version)
++cdata.set('LIBMODULEMD_RECURSION_LIMIT', recursion_limit)
+ configure_file(
+   output : 'config.h',
+   configuration : cdata
+diff --git a/modulemd/modulemd-yaml-parser.c b/modulemd/modulemd-yaml-parser.c
+index 8183b43..eb5f032 100644
+--- a/modulemd/modulemd-yaml-parser.c
++++ b/modulemd/modulemd-yaml-parser.c
+@@ -11,10 +11,12 @@
+  * For more information on free software, see <https://www.gnu.org/philosophy/free-sw.en.html>.
+  */
+ 
++#include "config.h"
+ #include "modulemd.h"
+ #include <glib.h>
+ #include <glib/gstdio.h>
+ #include <inttypes.h>
++#include <limits.h>
+ #include <yaml.h>
+ #include <errno.h>
+ #include "private/modulemd-yaml.h"
+@@ -537,7 +539,17 @@ _read_yaml_and_type (yaml_parser_t *parser, ModulemdSubdocument **subdocument)
+         case YAML_DOCUMENT_END_EVENT: done = TRUE; break;
+ 
+         case YAML_SEQUENCE_START_EVENT:
+-        case YAML_MAPPING_START_EVENT: depth++; break;
++        case YAML_MAPPING_START_EVENT:
++          if (depth == INT_MAX || ++depth > LIBMODULEMD_RECURSION_LIMIT)
++            {
++              g_clear_error(&error);
++              MMD_YAML_ERROR_EVENT_RETURN (
++                &error,
++                event,
++                "YAML document depth limit %d exceeded.",
++                LIBMODULEMD_RECURSION_LIMIT);
++            }
++          break;
+ 
+         case YAML_SEQUENCE_END_EVENT:
+         case YAML_MAPPING_END_EVENT: depth--; break;
+@@ -589,7 +601,17 @@ _read_yaml_and_type (yaml_parser_t *parser, ModulemdSubdocument **subdocument)
+                       switch (value_event.type)
+                         {
+                         case YAML_SEQUENCE_START_EVENT:
+-                        case YAML_MAPPING_START_EVENT: depth++; break;
++                        case YAML_MAPPING_START_EVENT:
++                          if (depth == INT_MAX || ++depth > LIBMODULEMD_RECURSION_LIMIT)
++                            {
++                              g_clear_error(&error);
++                              MMD_YAML_ERROR_EVENT_RETURN (
++                                &error,
++                                event,
++                                "YAML document depth limit %d exceeded.",
++                                LIBMODULEMD_RECURSION_LIMIT);
++                            }
++                          break;
+ 
+                         case YAML_SEQUENCE_END_EVENT:
+                         case YAML_MAPPING_END_EVENT: depth--; break;
+@@ -704,7 +726,17 @@ _read_yaml_and_type (yaml_parser_t *parser, ModulemdSubdocument **subdocument)
+                       switch (value_event.type)
+                         {
+                         case YAML_SEQUENCE_START_EVENT:
+-                        case YAML_MAPPING_START_EVENT: depth++; break;
++                        case YAML_MAPPING_START_EVENT:
++                          if (depth == INT_MAX || ++depth > LIBMODULEMD_RECURSION_LIMIT)
++                            {
++                              g_clear_error(&error);
++                              MMD_YAML_ERROR_EVENT_RETURN (
++                                &error,
++                                event,
++                                "YAML document depth limit %d exceeded.",
++                                LIBMODULEMD_RECURSION_LIMIT);
++                            }
++                          break;
+ 
+                         case YAML_SEQUENCE_END_EVENT:
+                         case YAML_MAPPING_END_EVENT: depth--; break;
+diff --git a/modulemd/tests/test-modulemd-limits.c b/modulemd/tests/test-modulemd-limits.c
+new file mode 100644
+index 0000000..f6d8927
+--- /dev/null
++++ b/modulemd/tests/test-modulemd-limits.c
+@@ -0,0 +1,114 @@
++/*
++ * This file is part of libmodulemd
++ * Copyright (C) 2018-2020 Red Hat, Inc.
++ *
++ * Fedora-License-Identifier: MIT
++ * SPDX-2.0-License-Identifier: MIT
++ * SPDX-3.0-License-Identifier: MIT
++ *
++ * This program is free software.
++ * For more information on the license, see COPYING.
++ * For more information on free software, see <https://www.gnu.org/philosophy/free-sw.en.html>.
++ */
++
++#include <glib.h>
++#include <locale.h>
++
++#include "config.h"
++#include "private/modulemd-yaml.h"
++
++/* Return a modulemd-stream-v2 document with an xmd tree of @depth depth.
++ * I.e. the total depth of the YAML document will be @depth + 2. */
++static GString *
++build_modulemd_stream_v2_document (int depth)
++{
++  g_autoptr (GString) string = g_string_new (NULL);
++  g_string_append (string,
++                   "document: modulemd\n"
++                   "version: 2\n"
++                   "data:\n"
++                   "  name: demo\n"
++                   "  stream: s\n"
++                   "  version: 1\n"
++                   "  context: c0\n"
++                   "  arch: x86_64\n"
++                   "  summary: s\n"
++                   "  description: d\n"
++                   "  license: { module: [MIT] }\n"
++                   "  xmd: {\n");
++  g_string_append (string, "    ");
++  for (int i = 1; i < depth; i++)
++    g_string_append (string, "a: {");
++  for (int i = 1; i < depth; i++)
++    g_string_append (string, "}");
++  g_string_append (string, "\n  }\n");
++
++  return g_steal_pointer (&string);
++}
++
++
++/* parse_yaml_string() is the closest non-static function to
++ * _read_yaml_and_type(). */
++static void
++module_limits_test_parse_document_type_exact (void)
++{
++  g_autoptr (GString) yaml_string = NULL;
++  g_autoptr (GPtrArray) documents = NULL;
++  g_autoptr (GPtrArray) failures = NULL;
++  g_autoptr (GError) error = NULL;
++  gboolean retval;
++
++  /* Build a document with a depth matching, i.e. fitting, the recursion limit. */
++  yaml_string =
++    build_modulemd_stream_v2_document (LIBMODULEMD_RECURSION_LIMIT - 2);
++
++  /* Parse it and exhibit the recursion limit */
++  retval = parse_yaml_string (yaml_string->str, &documents, &failures, &error);
++
++  /* Check that the parsed documents is exactly one modulemd document */
++  g_assert_true (retval);
++  g_assert_no_error (error);
++  g_assert_nonnull (documents);
++  if (failures)
++    g_assert_cmpint (failures->len, ==, 0);
++  g_assert_cmpint (documents->len, ==, 1);
++  g_assert_true (MODULEMD_IS_MODULESTREAM (g_ptr_array_index (documents, 0)));
++}
++
++
++static void
++module_limits_test_parse_document_type_oversized (void)
++{
++  g_autoptr (GString) yaml_string = NULL;
++  g_autoptr (GPtrArray) documents = NULL;
++  g_autoptr (GPtrArray) failures = NULL;
++  g_autoptr (GError) error = NULL;
++  gboolean retval;
++
++  /* Build a document with a depth exceeding the recursion limit. */
++  yaml_string =
++    build_modulemd_stream_v2_document (LIBMODULEMD_RECURSION_LIMIT - 2 + 1);
++
++  /* Parse it and exhibit the recursion limit */
++  retval = parse_yaml_string (yaml_string->str, &documents, &failures, &error);
++
++  /* Check that parsing failed */
++  g_assert_false (retval);
++  g_assert_error (error, MODULEMD_YAML_ERROR, MODULEMD_YAML_ERROR_PARSE);
++}
++
++
++int
++main (int argc, char *argv[])
++{
++  setlocale (LC_ALL, "");
++  g_test_init (&argc, &argv, NULL);
++  g_test_bug_base ("https://bugzilla.redhat.com/show_bug.cgi?id=");
++
++  g_test_add_func ("/modulemd/v2/limits/parse_document_type/exact",
++                   module_limits_test_parse_document_type_exact);
++  g_test_add_func ("/modulemd/v2/limits/parse_document_type/oversized",
++                   module_limits_test_parse_document_type_oversized);
++
++  return g_test_run ();
++}
+-- 
+2.56.1
+

@@ -1,0 +1,378 @@
+From 2be98f9d02b6a065536332e6784fe9c2c12f8ddd Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Petr=20P=C3=ADsa=C5=99?= <ppisar@redhat.com>
+Date: Fri, 11 Sep 2026 14:21:27 +0200
+Subject: [PATCH 2/2] Apply a recursion limit to mmd_parse_xmd()
+
+This patch is not needed per se because all code paths leading to
+mmd_parse_xmd() get the YAML XMD tree from a subdocument obtained
+with modulemd_yaml_parse_document_type() which is already protected by
+the recursion limit. We apply this patch as a hardening for possible
+future code paths.
+
+As a side effect, this patch fixes propagating errors from
+mmd_variant_from_mapping() in mmd_parse_xmd().
+
+Acknowledgement: Aisle Research
+Resolves: CVE-2026-92822
+---
+ modulemd/include/private/modulemd-yaml.h |   6 +-
+ modulemd/modulemd-yaml-util.c            |  62 +++++++-
+ modulemd/tests/test-modulemd-limits.c    | 178 +++++++++++++++++++++++
+ 3 files changed, 237 insertions(+), 9 deletions(-)
+
+diff --git a/modulemd/include/private/modulemd-yaml.h b/modulemd/include/private/modulemd-yaml.h
+index 105063b..10cd31b 100644
+--- a/modulemd/include/private/modulemd-yaml.h
++++ b/modulemd/include/private/modulemd-yaml.h
+@@ -913,6 +913,7 @@ mmd_variant_from_scalar (const gchar *scalar);
+ /**
+  * mmd_variant_from_mapping:
+  * @parser: (inout): A YAML parser positioned just after a `MAPPING_START`
++ * @depth: Current YAML depth in the XMD document
+  * @error: (out): A #GError that will return the reason for failing to parse.
+  *
+  * Returns: (transfer full): A new, floating #GVariant representing a hash
+@@ -921,12 +922,13 @@ mmd_variant_from_scalar (const gchar *scalar);
+  * Since: 2.0
+  */
+ GVariant *
+-mmd_variant_from_mapping (yaml_parser_t *parser, GError **error);
++mmd_variant_from_mapping (yaml_parser_t *parser, int depth, GError **error);
+ 
+ 
+ /**
+  * mmd_variant_from_sequence:
+  * @parser: (inout): A YAML parser positioned just after a `SEQUENCE_START`
++ * @depth: Current YAML depth in the XMD document
+  * @error: (out): A #GError that will return the reason for failing to parse.
+  *
+  * Returns: (transfer full): A new, floating #GVariant representing a list of
+@@ -935,7 +937,7 @@ mmd_variant_from_mapping (yaml_parser_t *parser, GError **error);
+  * Since: 2.0
+  */
+ GVariant *
+-mmd_variant_from_sequence (yaml_parser_t *parser, GError **error);
++mmd_variant_from_sequence (yaml_parser_t *parser, int depth, GError **error);
+ 
+ 
+ /**
+diff --git a/modulemd/modulemd-yaml-util.c b/modulemd/modulemd-yaml-util.c
+index 4c5490d..47d0bda 100644
+--- a/modulemd/modulemd-yaml-util.c
++++ b/modulemd/modulemd-yaml-util.c
+@@ -1496,7 +1496,7 @@ mmd_variant_from_scalar (const gchar *scalar)
+ 
+ 
+ GVariant *
+-mmd_variant_from_mapping (yaml_parser_t *parser, GError **error)
++mmd_variant_from_mapping (yaml_parser_t *parser, int depth, GError **error)
+ {
+   MODULEMD_INIT_TRACE ();
+   gboolean done = FALSE;
+@@ -1540,7 +1540,16 @@ mmd_variant_from_mapping (yaml_parser_t *parser, GError **error)
+               break;
+ 
+             case YAML_MAPPING_START_EVENT:
+-              value = mmd_variant_from_mapping (parser, &nested_error);
++              if (depth == INT_MAX || depth + 1 > LIBMODULEMD_RECURSION_LIMIT)
++                {
++                  MMD_YAML_ERROR_EVENT_EXIT (
++                    error,
++                    event,
++                    "XMD YAML document depth limit %d exceeded.",
++                    LIBMODULEMD_RECURSION_LIMIT);
++                }
++              value =
++                mmd_variant_from_mapping (parser, depth + 1, &nested_error);
+               if (!value)
+                 {
+                   g_propagate_error (error, g_steal_pointer (&nested_error));
+@@ -1549,7 +1558,16 @@ mmd_variant_from_mapping (yaml_parser_t *parser, GError **error)
+               break;
+ 
+             case YAML_SEQUENCE_START_EVENT:
+-              value = mmd_variant_from_sequence (parser, &nested_error);
++              if (depth == INT_MAX || depth + 1 > LIBMODULEMD_RECURSION_LIMIT)
++                {
++                  MMD_YAML_ERROR_EVENT_EXIT (
++                    error,
++                    event,
++                    "XMD YAML document depth limit %d exceeded.",
++                    LIBMODULEMD_RECURSION_LIMIT);
++                }
++              value =
++                mmd_variant_from_sequence (parser, depth + 1, &nested_error);
+               if (!value)
+                 {
+                   g_propagate_error (error, g_steal_pointer (&nested_error));
+@@ -1590,7 +1608,7 @@ mmd_variant_from_mapping (yaml_parser_t *parser, GError **error)
+ 
+ 
+ GVariant *
+-mmd_variant_from_sequence (yaml_parser_t *parser, GError **error)
++mmd_variant_from_sequence (yaml_parser_t *parser, int depth, GError **error)
+ {
+   MODULEMD_INIT_TRACE ();
+   gboolean done = FALSE;
+@@ -1625,7 +1643,15 @@ mmd_variant_from_sequence (yaml_parser_t *parser, GError **error)
+           break;
+ 
+         case YAML_MAPPING_START_EVENT:
+-          value = mmd_variant_from_mapping (parser, &nested_error);
++          if (depth == INT_MAX || depth + 1 > LIBMODULEMD_RECURSION_LIMIT)
++            {
++              MMD_YAML_ERROR_EVENT_EXIT (
++                error,
++                event,
++                "XMD YAML document depth limit %d exceeded.",
++                LIBMODULEMD_RECURSION_LIMIT);
++            }
++          value = mmd_variant_from_mapping (parser, depth + 1, &nested_error);
+           if (!value)
+             {
+               g_propagate_error (error, g_steal_pointer (&nested_error));
+@@ -1634,7 +1660,15 @@ mmd_variant_from_sequence (yaml_parser_t *parser, GError **error)
+           break;
+ 
+         case YAML_SEQUENCE_START_EVENT:
+-          value = mmd_variant_from_sequence (parser, &nested_error);
++          if (depth == INT_MAX || depth + 1 > LIBMODULEMD_RECURSION_LIMIT)
++            {
++              MMD_YAML_ERROR_EVENT_EXIT (
++                error,
++                event,
++                "XMD YAML document depth limit %d exceeded.",
++                LIBMODULEMD_RECURSION_LIMIT);
++            }
++          value = mmd_variant_from_sequence (parser, depth + 1, &nested_error);
+           if (!value)
+             {
+               g_propagate_error (error, g_steal_pointer (&nested_error));
+@@ -1685,6 +1719,7 @@ mmd_parse_xmd (yaml_parser_t *parser, GError **error)
+   MMD_INIT_YAML_EVENT (event);
+   GVariant *variant = NULL;
+   g_autoptr (GError) nested_error = NULL;
++  int depth = 0;
+ 
+   g_return_val_if_fail (error == NULL || *error == NULL, FALSE);
+ 
+@@ -1702,7 +1737,20 @@ mmd_parse_xmd (yaml_parser_t *parser, GError **error)
+       break;
+ 
+     case YAML_MAPPING_START_EVENT:
+-      variant = mmd_variant_from_mapping (parser, &nested_error);
++      if (depth == INT_MAX || depth + 1 > LIBMODULEMD_RECURSION_LIMIT)
++        {
++          MMD_YAML_ERROR_EVENT_EXIT (
++            error,
++            event,
++            "XMD YAML document depth limit %d exceeded.",
++            LIBMODULEMD_RECURSION_LIMIT);
++        }
++      variant = mmd_variant_from_mapping (parser, depth + 1, &nested_error);
++      if (!variant)
++        {
++          g_propagate_error (error, g_steal_pointer (&nested_error));
++          return NULL;
++        }
+       break;
+ 
+     default:
+diff --git a/modulemd/tests/test-modulemd-limits.c b/modulemd/tests/test-modulemd-limits.c
+index fc01d82..56c0c67 100644
+--- a/modulemd/tests/test-modulemd-limits.c
++++ b/modulemd/tests/test-modulemd-limits.c
+@@ -125,6 +125,174 @@ module_limits_test_parse_document_type_oversized (void)
+ }
+ 
+ 
++/* Return an XMD YAML document with a mapping of @depth depth. */
++static GString *
++build_xmd_mapping_document (int depth)
++{
++  g_autoptr (GString) string = g_string_new (NULL);
++  for (int i = 1; i < depth; i++)
++    g_string_append (string, "a: {");
++  for (int i = 1; i < depth; i++)
++    g_string_append (string, "}");
++  g_string_append (string, "\n");
++
++  return g_steal_pointer (&string);
++}
++
++
++static void
++module_limits_test_mmd_parse_xmd_mapping_exact (void)
++{
++  g_autoptr (GString) yaml_string = NULL;
++  MMD_INIT_YAML_EVENT (event);
++  MMD_INIT_YAML_PARSER (parser);
++  int yaml_ret;
++  g_autoptr (GVariant) xmd = NULL;
++  g_autoptr (GError) error = NULL;
++
++  /* Build a document with a depth matching, i.e. fitting, the recursion limit. */
++  yaml_string = build_xmd_mapping_document (LIBMODULEMD_RECURSION_LIMIT);
++
++  /* Advance the parser to the first document element */
++  yaml_parser_set_input_string (
++    &parser, (const unsigned char *)yaml_string->str, yaml_string->len);
++  /* The first event must be the stream start */
++  yaml_ret = yaml_parser_parse (&parser, &event);
++  g_assert_true (yaml_ret);
++  g_assert_cmpint (event.type, ==, YAML_STREAM_START_EVENT);
++  yaml_event_delete (&event);
++  /* The second event must be the document start */
++  yaml_ret = yaml_parser_parse (&parser, &event);
++  g_assert_true (yaml_ret);
++  g_assert_cmpint (event.type, ==, YAML_DOCUMENT_START_EVENT);
++  yaml_event_delete (&event);
++
++  /* Parse it and exhibit the recursion limit */
++  xmd = mmd_parse_xmd (&parser, &error);
++  g_assert_nonnull (xmd);
++  g_assert_null (error);
++}
++
++
++static void
++module_limits_test_mmd_parse_xmd_mapping_oversized (void)
++{
++  g_autoptr (GString) yaml_string = NULL;
++  MMD_INIT_YAML_EVENT (event);
++  MMD_INIT_YAML_PARSER (parser);
++  int yaml_ret;
++  g_autoptr (GVariant) xmd = NULL;
++  g_autoptr (GError) error = NULL;
++
++  /* Build a document with a depth exceeding the recursion limit. */
++  yaml_string = build_xmd_mapping_document (LIBMODULEMD_RECURSION_LIMIT + 1);
++
++  /* Advance the parser to the first document element */
++  yaml_parser_set_input_string (
++    &parser, (const unsigned char *)yaml_string->str, yaml_string->len);
++  /* The first event must be the stream start */
++  yaml_ret = yaml_parser_parse (&parser, &event);
++  g_assert_true (yaml_ret);
++  g_assert_cmpint (event.type, ==, YAML_STREAM_START_EVENT);
++  yaml_event_delete (&event);
++  /* The second event must be the document start */
++  yaml_ret = yaml_parser_parse (&parser, &event);
++  g_assert_true (yaml_ret);
++  g_assert_cmpint (event.type, ==, YAML_DOCUMENT_START_EVENT);
++  yaml_event_delete (&event);
++
++  /* Parse it and exhibit the recursion limit */
++  xmd = mmd_parse_xmd (&parser, &error);
++  g_assert_null (xmd);
++  g_assert_error (error, MODULEMD_YAML_ERROR, MMD_YAML_ERROR_PARSE);
++}
++
++
++/* Return an XMD YAML document with a recursive sequence of @depth depth. */
++static GString *
++build_xmd_sequence_document (int depth)
++{
++  g_autoptr (GString) string = g_string_new (NULL);
++  /* mmd_parse_xmd() requires the top-level element to be a mapping. */
++  g_string_append (string, "a: ");
++  for (int i = 1; i < depth; i++)
++    g_string_append (string, "[");
++  for (int i = 1; i < depth; i++)
++    g_string_append (string, "]");
++  g_string_append (string, "\n");
++
++  return g_steal_pointer (&string);
++}
++
++
++static void
++module_limits_test_mmd_parse_xmd_sequence_exact (void)
++{
++  g_autoptr (GString) yaml_string = NULL;
++  MMD_INIT_YAML_EVENT (event);
++  MMD_INIT_YAML_PARSER (parser);
++  int yaml_ret;
++  g_autoptr (GVariant) xmd = NULL;
++  g_autoptr (GError) error = NULL;
++
++  /* Build a document with a depth matching, i.e. fitting, the recursion limit. */
++  yaml_string = build_xmd_sequence_document (LIBMODULEMD_RECURSION_LIMIT);
++
++  /* Advance the parser to the first document element */
++  yaml_parser_set_input_string (
++    &parser, (const unsigned char *)yaml_string->str, yaml_string->len);
++  /* The first event must be the stream start */
++  yaml_ret = yaml_parser_parse (&parser, &event);
++  g_assert_true (yaml_ret);
++  g_assert_cmpint (event.type, ==, YAML_STREAM_START_EVENT);
++  yaml_event_delete (&event);
++  /* The second event must be the document start */
++  yaml_ret = yaml_parser_parse (&parser, &event);
++  g_assert_true (yaml_ret);
++  g_assert_cmpint (event.type, ==, YAML_DOCUMENT_START_EVENT);
++  yaml_event_delete (&event);
++
++  /* Parse it and exhibit the recursion limit */
++  xmd = mmd_parse_xmd (&parser, &error);
++  g_assert_nonnull (xmd);
++  g_assert_null (error);
++}
++
++
++static void
++module_limits_test_mmd_parse_xmd_sequence_oversized (void)
++{
++  g_autoptr (GString) yaml_string = NULL;
++  MMD_INIT_YAML_EVENT (event);
++  MMD_INIT_YAML_PARSER (parser);
++  int yaml_ret;
++  g_autoptr (GVariant) xmd = NULL;
++  g_autoptr (GError) error = NULL;
++
++  /* Build a document with a depth matching, i.e. fitting, the recursion limit. */
++  yaml_string = build_xmd_sequence_document (LIBMODULEMD_RECURSION_LIMIT + 1);
++
++  /* Advance the parser to the first document element */
++  yaml_parser_set_input_string (
++    &parser, (const unsigned char *)yaml_string->str, yaml_string->len);
++  /* The first event must be the stream start */
++  yaml_ret = yaml_parser_parse (&parser, &event);
++  g_assert_true (yaml_ret);
++  g_assert_cmpint (event.type, ==, YAML_STREAM_START_EVENT);
++  yaml_event_delete (&event);
++  /* The second event must be the document start */
++  yaml_ret = yaml_parser_parse (&parser, &event);
++  g_assert_true (yaml_ret);
++  g_assert_cmpint (event.type, ==, YAML_DOCUMENT_START_EVENT);
++  yaml_event_delete (&event);
++
++  /* Parse it and exhibit the recursion limit */
++  xmd = mmd_parse_xmd (&parser, &error);
++  g_assert_null (xmd);
++  g_assert_error (error, MODULEMD_YAML_ERROR, MMD_YAML_ERROR_PARSE);
++}
++
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -137,5 +305,15 @@ main (int argc, char *argv[])
+   g_test_add_func ("/modulemd/v2/limits/parse_document_type/oversized",
+                    module_limits_test_parse_document_type_oversized);
+ 
++  g_test_add_func ("/modulemd/v2/limits/mmd_parse_xmd/mapping/exact",
++                   module_limits_test_mmd_parse_xmd_mapping_exact);
++  g_test_add_func ("/modulemd/v2/limits/mmd_parse_xmd/mapping/oversized",
++                   module_limits_test_mmd_parse_xmd_mapping_oversized);
++
++  g_test_add_func ("/modulemd/v2/limits/mmd_parse_xmd/sequence/exact",
++                   module_limits_test_mmd_parse_xmd_sequence_exact);
++  g_test_add_func ("/modulemd/v2/limits/mmd_parse_xmd/sequence/oversized",
++                   module_limits_test_mmd_parse_xmd_sequence_oversized);
++
+   return g_test_run ();
+ }
+-- 
+2.56.0
+

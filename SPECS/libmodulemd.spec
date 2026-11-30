@@ -1,4 +1,4 @@
-%global baserelease 1
+%global baserelease 2
 %global v2_epoch 0
 %global v2_major 2
 %global v2_minor 13
@@ -22,8 +22,25 @@ Source1:        %{url}/releases/download/%{name}-%{libmodulemd_v1_version}/modul
 # Accept invalid, but existing 18446744073709551615 buildorder when loading
 # modulemd-v2 documents, bug #1984402, proposed to the upstream
 Patch0:         modulemd-2.13.0-Accept-18446744073709551615-buildorder-if-accept_ove.patch
+# Fix out-of-bounds read when emitting rpm-map artifacts (CVE-2026-92824),
+# RHEL-288112, in upstream after 2.15.3
+Patch1:         modulemd-2.13.0-Fix-iterating-over-checksums-in-modulemd_module_stre.patch
+# Fix missing decompressed-size limit (CVE-2026-92823), RHEL-288107,
+# in upstream after 2.15.3
+Patch2:         modulemd-2.13.0-Reject-compressed-YAML-files-which-decompress-to-muc.patch
+# 1/2 Fix unbounded recursion when parsing nested xmd YAML (CVE-2026-92822),
+# RHEL-288117, in upstream after 2.15.3
+Patch3:         modulemd-2.13.0-Introduce-a-recursion-limit-for-YAML-documents.patch
+# 2/2 Fix unbounded recursion when parsing nested xmd YAML (CVE-2026-92822),
+# RHEL-288117, in upstream after 2.15.3
+Patch4:         modulemd-2.15.3-Apply-a-recursion-limit-to-mmd_parse_xmd.patch
+## libmodulemd_v1_version patches:
+# Fix unbounded recursion when parsing nested xmd YAML (CVE-2026-92822),
+# RHEL-288117, in upstream after 1.8.16
+Patch100:       modulemd-1.8.16-Introduce-a-recursion-limit-for-YAML-documents.patch
 
 
+BuildRequires:  git-core
 BuildRequires:  meson >= 0.47
 BuildRequires:  pkgconfig
 BuildRequires:  gcc
@@ -112,8 +129,15 @@ Python 3 bindings for libmodulemd1
 %prep
 %setup -c
 %setup -c -T -D -a 1
+
+pushd modulemd-%{libmodulemd_v1_version}
+%autopatch -p1 -m 100
+popd
+
 pushd modulemd-%{libmodulemd_v2_version}
-%patch0 -p1
+%global __scm git
+%__scm_setup_git -q
+%autopatch -p1 -M 99
 popd
 
 %build
@@ -138,12 +162,12 @@ export LC_CTYPE=C.utf8
 
 pushd modulemd-%{libmodulemd_v1_version}
 %define _vpath_builddir api1
-%{__meson} test -C %{_vpath_builddir} %{?_smp_mesonflags} --print-errorlogs -t 10
+%{__meson} test -C %{_vpath_builddir} %{?_smp_mesonflags} --print-errorlogs -t 10 --no-stdsplit
 popd
 
 pushd modulemd-%{libmodulemd_v2_version}
 %define _vpath_builddir api2
-%{__meson} test -C %{_vpath_builddir} %{?_smp_mesonflags} --print-errorlogs -t 10
+%{__meson} test -C %{_vpath_builddir} %{?_smp_mesonflags} --print-errorlogs -t 10 --no-stdsplit
 popd
 
 
@@ -213,6 +237,13 @@ ln -s libmodulemd.so.%{libmodulemd_v1_version} \
 
 
 %changelog
+* Wed Nov 04 2026 Petr Pisar <ppisar@redhat.com> - 2.13.0-2
+- Fix out-of-bounds read when emitting rpm-map artifacts (CVE-2026-92824)
+  (RHEL-288112)
+- Fix missing decompressed-size limit (CVE-2026-92823) (RHEL-288107)
+- Fix unbounded recursion when parsing nested xmd YAML (CVE-2026-92822)
+  (RHEL-288117)
+
 * Fri Jul 09 2021 Petr Pisar <ppisar@redhat.com> - 2.13.0-1
 - 2.13.0 bump (bug #1984402)
 
