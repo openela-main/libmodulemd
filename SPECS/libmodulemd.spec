@@ -24,7 +24,7 @@
 
 Name:           %{upstream_name}%{?v2_suffix}
 Version:        2.13.0
-Release:        2%{?dist}
+Release:        3%{?dist}
 Summary:        Module metadata manipulation library
 
 # COPYING:      MIT
@@ -40,7 +40,20 @@ Source2:        gpgkey-E3F42FCE156830A80358E6E94FD1AEC3365AF7BF.gpg
 # Accept invalid, but existing 18446744073709551615 buildorder when loading
 # modulemd-v2 documents, bug #1984402, proposed to the upstream
 Patch0:         modulemd-2.13.0-Accept-18446744073709551615-buildorder-if-accept_ove.patch
+# Fix out-of-bounds read when emitting rpm-map artifacts (CVE-2026-92824),
+# RHEL-288116, in upstream after 2.15.3
+Patch1:         modulemd-2.13.0-Fix-iterating-over-checksums-in-modulemd_module_stre.patch
+# Fix missing decompressed-size limit (CVE-2026-92823), RHEL-288111,
+# in upstream after 2.15.3
+Patch2:         modulemd-2.13.0-Reject-compressed-YAML-files-which-decompress-to-muc.patch
+# 1/2 Fix unbounded recursion when parsing nested xmd YAML (CVE-2026-92822),
+# RHEL-288106, in upstream after 2.15.3
+Patch3:         modulemd-2.13.0-Introduce-a-recursion-limit-for-YAML-documents.patch
+# 2/2 Fix unbounded recursion when parsing nested xmd YAML (CVE-2026-92822),
+# RHEL-288106, in upstream after 2.15.3
+Patch4:         modulemd-2.15.3-Apply-a-recursion-limit-to-mmd_parse_xmd.patch
 
+BuildRequires:  git-core
 BuildRequires:  gnupg2
 BuildRequires:  meson >= 0.47
 BuildRequires:  pkgconfig
@@ -117,7 +130,7 @@ Development files for %{name}.
 
 %prep
 %{gpgverify} --keyring='%{SOURCE2}' --signature='%{SOURCE1}' --data='%{SOURCE0}'
-%autosetup -p1 -n modulemd-%{version}
+%autosetup -p1 -S git -n modulemd-%{version}
 
 
 %build
@@ -190,6 +203,13 @@ mv %{buildroot}%{_mandir}/man1/modulemd-validator.1 \
 
 
 %changelog
+* Wed Nov 04 2026 Petr Pisar <ppisar@redhat.com> - 2.13.0-3
+- Fix out-of-bounds read when emitting rpm-map artifacts (CVE-2026-92824)
+  (RHEL-288116)
+- Fix missing decompressed-size limit (CVE-2026-92823) (RHEL-288111)
+- Fix unbounded recursion when parsing nested xmd YAML (CVE-2026-92822)
+  (RHEL-288106)
+
 * Thu Aug 12 2021 Petr Pisar <ppisar@redhat.com> - 2.13.0-2
 - Enable accept_overflowed_buildorder in tier0 tests (bug #1984403)
 
