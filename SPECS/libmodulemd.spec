@@ -24,7 +24,7 @@
 
 Name:           %{upstream_name}%{?v2_suffix}
 Version:        2.15.0
-Release:        12%{?dist}
+Release:        13%{?dist}
 Summary:        Module metadata manipulation library
 
 # COPYING:      MIT
@@ -43,7 +43,20 @@ Patch1:         modulemd-2.15.0-doc-Adapt-GLib-documentation-path-to-GLib-2.79.0
 # Fix building with glib2-doc 2.80.1, in upstream after 2.15.0,
 # <https://github.com/fedora-modularity/libmodulemd/pull/619>.
 Patch2:         modulemd-2.15.0-doc-Adapt-GLib-documentation-path-to-GLib-2.80.1.patch
+# Fix out-of-bounds read when emitting rpm-map artifacts (CVE-2026-92824),
+# RHEL-288113, in upstream after 2.15.3
+Patch3:         modulemd-2.15.3-Fix-iterating-over-checksums-in-modulemd_module_stre.patch
+# Fix missing decompressed-size limit (CVE-2026-92823), RHEL-288108,
+# in upstream after 2.15.3
+Patch4:         modulemd-2.15.3-Reject-compressed-YAML-files-which-decompress-to-muc.patch
+# 1/2 Fix unbounded recursion when parsing nested xmd YAML (CVE-2026-92822),
+# RHEL-288103, in upstream after 2.15.3
+Patch5:         modulemd-2.15.0-Introduce-a-recursion-limit-for-YAML-documents.patch
+# 2/2 Fix unbounded recursion when parsing nested xmd YAML (CVE-2026-92822),
+# RHEL-288103, in upstream after 2.15.3
+Patch6:         modulemd-2.15.3-Apply-a-recursion-limit-to-mmd_parse_xmd.patch
 
+BuildRequires:  git-core
 BuildRequires:  gnupg2
 BuildRequires:  meson >= 0.47
 BuildRequires:  pkgconfig
@@ -115,7 +128,7 @@ Development files for %{name}.
 
 %prep
 %{gpgverify} --keyring='%{SOURCE2}' --signature='%{SOURCE1}' --data='%{SOURCE0}'
-%autosetup -p1 -n modulemd-%{version}
+%autosetup -p1 -S git -n modulemd-%{version}
 
 
 %build
@@ -187,6 +200,13 @@ mv %{buildroot}%{_mandir}/man1/modulemd-validator.1 \
 
 
 %changelog
+* Wed Nov 04 2026 Petr Pisar <ppisar@redhat.com> - 2.15.0-13
+- Fix out-of-bounds read when emitting rpm-map artifacts (CVE-2026-92824)
+  (RHEL-288113)
+- Fix missing decompressed-size limit (CVE-2026-92823) (RHEL-288108)
+- Fix unbounded recursion when parsing nested xmd YAML (CVE-2026-92822)
+  (RHEL-288103)
+
 * Tue Oct 29 2024 Troy Dawson <tdawson@redhat.com> - 2.15.0-12
 - Bump release for October 2024 mass rebuild:
   Resolves: RHEL-64018
